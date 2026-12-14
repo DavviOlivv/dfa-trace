@@ -1,0 +1,7 @@
+# Missing initial section
+states: q0, q1
+alphabet: 0, 1
+accept: q1
+
+transitions:
+  q0, 0 -> q1

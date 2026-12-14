@@ -1,0 +1,13 @@
+# Even binary numbers (non-empty strings over {0, 1} ending in '0')
+states: q_start, q_even, q_odd
+alphabet: 0, 1
+initial: q_start
+accept: q_even
+
+transitions:
+  q_start, 0 -> q_even
+  q_start, 1 -> q_odd
+  q_even, 0 -> q_even
+  q_even, 1 -> q_odd
+  q_odd, 0 -> q_even
+  q_odd, 1 -> q_odd
