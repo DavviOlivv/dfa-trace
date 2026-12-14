@@ -4,6 +4,7 @@
 #include "trace.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int g_tests_run = 0;
@@ -216,6 +217,43 @@ static int test_invalid_input_symbols(void) {
     ASSERT_EQ(res.invalid_symbol, 'z');
     ASSERT_EQ(res.error_pos, 3);
 
+    ASSERT_TRUE(dfa_simulate(dfa, "1\x01", &res, NULL, NULL));
+    ASSERT_EQ(res.status, DFA_STATUS_INVALID_SYMBOL);
+    ASSERT_EQ(res.invalid_symbol, '\x01');
+    ASSERT_EQ(res.error_pos, 1);
+
+    dfa_destroy(dfa);
+    return 0;
+}
+
+static int test_long_input_and_trace_growth(void) {
+    Dfa *dfa = NULL;
+    ParserError err;
+    DfaResult res;
+    DfaTrace trace;
+    char *long_input;
+    const size_t len = 10000;
+    size_t i;
+
+    ASSERT_TRUE(dfa_parse_file("examples/bin_mod3.afd", &dfa, &err));
+    ASSERT_TRUE(dfa != NULL);
+
+    long_input = malloc(len + 1);
+    ASSERT_TRUE(long_input != NULL);
+    /* 10000 '1's: an even count of '1's with no '0's is divisible by 3 */
+    for (i = 0; i < len; ++i) {
+        long_input[i] = '1';
+    }
+    long_input[len] = '\0';
+
+    dfa_trace_init(&trace);
+    ASSERT_TRUE(dfa_simulate(dfa, long_input, &res, dfa_trace_record, &trace));
+    ASSERT_EQ(res.status, DFA_STATUS_ACCEPTED);
+    ASSERT_EQ(res.steps_executed, len);
+    ASSERT_EQ(trace.count, len);
+
+    dfa_trace_free(&trace);
+    free(long_input);
     dfa_destroy(dfa);
     return 0;
 }
@@ -327,6 +365,41 @@ static int test_parser_edge_cases(void) {
     ASSERT_EQ(err.code, PARSER_ERR_INVALID_STATE);
     ASSERT_TRUE(dfa == NULL);
 
+    /* State name containing '->' */
+    ASSERT_TRUE(!dfa_parse_string(
+        "states: q0->q1\nalphabet: 0\ninitial: q0->q1\naccept: q0->q1\ntransitions:\n",
+        &dfa,
+        &err));
+    ASSERT_EQ(err.code, PARSER_ERR_INVALID_STATE);
+    ASSERT_TRUE(dfa == NULL);
+
+    /* State name containing ':' */
+    ASSERT_TRUE(!dfa_parse_string(
+        "states: q0:1\nalphabet: 0\ninitial: q0:1\naccept: q0:1\ntransitions:\n",
+        &dfa,
+        &err));
+    ASSERT_EQ(err.code, PARSER_ERR_INVALID_STATE);
+    ASSERT_TRUE(dfa == NULL);
+
+    /* Valid zero-transition partial DFA */
+    ASSERT_TRUE(dfa_parse_string(
+        "states: q0\nalphabet: 0\ninitial: q0\naccept: q0\ntransitions:\n",
+        &dfa,
+        &err));
+    ASSERT_TRUE(dfa != NULL);
+    ASSERT_TRUE(!dfa_is_total(dfa));
+    ASSERT_TRUE(dfa_simulate(dfa, "", &res, NULL, NULL));
+    ASSERT_EQ(res.status, DFA_STATUS_ACCEPTED);
+    ASSERT_TRUE(dfa_simulate(dfa, "0", &res, NULL, NULL));
+    ASSERT_EQ(res.status, DFA_STATUS_REJECTED_NO_TRANSITION);
+    dfa_destroy(dfa);
+    dfa = NULL;
+
+    /* Directory path passed to dfa_parse_file */
+    ASSERT_TRUE(!dfa_parse_file("examples", &dfa, &err));
+    ASSERT_EQ(err.code, PARSER_ERR_IO);
+    ASSERT_TRUE(dfa == NULL);
+
     return 0;
 }
 
@@ -385,6 +458,8 @@ static int test_cli_parsing(void) {
         ASSERT_EQ(cli_parse_args(2, argv, &opts, err, sizeof(err)), CLI_PARSE_VERSION);
     }
 
+    ASSERT_EQ(cli_parse_args(2, NULL, &opts, err, sizeof(err)), CLI_PARSE_ERROR);
+
     return 0;
 }
 
@@ -394,6 +469,7 @@ int main(void) {
     RUN_TEST(test_identifier_partial_dfa);
     RUN_TEST(test_empty_accept_fixture);
     RUN_TEST(test_invalid_input_symbols);
+    RUN_TEST(test_long_input_and_trace_growth);
     RUN_TEST(test_invalid_fixtures);
     RUN_TEST(test_parser_edge_cases);
     RUN_TEST(test_cli_parsing);

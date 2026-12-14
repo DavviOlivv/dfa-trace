@@ -100,6 +100,9 @@ void dfa_trace_print(FILE *out,
 
     if (result->status == DFA_STATUS_INVALID_SYMBOL) {
         unsigned char sym = (unsigned char)result->invalid_symbol;
+        if (err_out != out) {
+            fflush(out);
+        }
         if (isprint(sym)) {
             fprintf(err_out,
                     "Error: invalid symbol '%c' at index %zu (not in alphabet)\n",
@@ -113,6 +116,9 @@ void dfa_trace_print(FILE *out,
         }
     } else if (result->status == DFA_STATUS_REJECTED_NO_TRANSITION) {
         const char *state_name = dfa_state_name(dfa, result->final_state);
+        if (err_out != out) {
+            fflush(out);
+        }
         fprintf(err_out,
                 "Error: no transition from state '%s' on symbol '%c' at index %zu\n",
                 state_name != NULL ? state_name : "<unknown>",

@@ -68,4 +68,27 @@ grep -q "non-deterministic duplicate transition" "$TMP_ERR"
 expect_cmd 0 --help
 expect_cmd 0 --version
 
+# 10. Merged stdout/stderr ordering on invalid symbol
+TMP_MERGED=$(mktemp)
+set +e
+"$BIN" --trace examples/bin_even.afd 102 >"$TMP_MERGED" 2>&1
+rc=$?
+set -e
+if [ "$rc" -ne 1 ]; then
+    rm -f "$TMP_MERGED"
+    echo "FAIL: expected exit code 1 for merged ordering check, got $rc" >&2
+    exit 1
+fi
+awk '
+    /Initial state: q_start/ { seen_init = NR }
+    /Error: invalid symbol/ { seen_err = NR }
+    /^REJECTED$/ { seen_rej = NR }
+    END {
+        if (!(seen_init > 0 && seen_err > seen_init && seen_rej > seen_err)) {
+            exit 1
+        }
+    }
+' "$TMP_MERGED"
+rm -f "$TMP_MERGED"
+
 echo "CLI test suite: all checks passed"

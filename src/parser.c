@@ -99,7 +99,10 @@ static bool is_valid_state_token(const char *s, size_t len) {
     }
     for (i = 0; i < len; ++i) {
         unsigned char uc = (unsigned char)s[i];
-        if (!isprint(uc) || isspace(uc) || uc == ',' || uc == '#') {
+        if (uc > 127 || !isprint(uc) || isspace(uc) || uc == ',' || uc == '#' || uc == ':') {
+            return false;
+        }
+        if (i + 1 < len && s[i] == '-' && s[i + 1] == '>') {
             return false;
         }
     }
@@ -203,14 +206,26 @@ static bool append_raw_transition(RawSpec *spec,
     return true;
 }
 
+static const char *find_arrow(const char *s, size_t len) {
+    size_t i;
+    if (len < 2) {
+        return NULL;
+    }
+    for (i = 0; i + 1 < len; ++i) {
+        if (s[i] == '-' && s[i + 1] == '>') {
+            return s + i;
+        }
+    }
+    return NULL;
+}
+
 static bool parse_transition_line(RawSpec *spec,
                                   const char *line,
                                   size_t len,
                                   size_t line_no,
                                   ParserError *err) {
-    char *buf = dup_range(line, len);
-    char *arrow;
-    char *comma;
+    const char *arrow;
+    const char *comma;
     const char *from_tok;
     size_t from_len;
     const char *sym_tok;
@@ -220,14 +235,9 @@ static bool parse_transition_line(RawSpec *spec,
     size_t lhs_len;
     size_t rhs_len;
 
-    if (buf == NULL) {
-        set_error(err, PARSER_ERR_OOM, line_no, "out of memory parsing transition line");
-        return false;
-    }
-
-    arrow = strstr(buf, "->");
-    if (arrow == NULL || strstr(arrow + 2, "->") != NULL) {
-        free(buf);
+    arrow = find_arrow(line, len);
+    if (arrow == NULL ||
+        find_arrow(arrow + 2, len - (size_t)(arrow - line) - 2) != NULL) {
         set_error(err,
                   PARSER_ERR_SYNTAX,
                   line_no,
@@ -236,13 +246,12 @@ static bool parse_transition_line(RawSpec *spec,
         return false;
     }
 
-    lhs_len = (size_t)(arrow - buf);
-    rhs_len = strlen(arrow + 2);
-    *arrow = '\0';
+    lhs_len = (size_t)(arrow - line);
+    rhs_len = len - lhs_len - 2;
 
-    comma = strchr(buf, ',');
-    if (comma == NULL || strchr(comma + 1, ',') != NULL) {
-        free(buf);
+    comma = memchr(line, ',', lhs_len);
+    if (comma == NULL ||
+        memchr(comma + 1, ',', lhs_len - (size_t)(comma - line) - 1) != NULL) {
         set_error(err,
                   PARSER_ERR_SYNTAX,
                   line_no,
@@ -251,14 +260,11 @@ static bool parse_transition_line(RawSpec *spec,
         return false;
     }
 
-    *comma = '\0';
-
-    trim_span(buf, (size_t)(comma - buf), &from_tok, &from_len);
-    trim_span(comma + 1, lhs_len - (size_t)(comma - buf) - 1, &sym_tok, &sym_len);
+    trim_span(line, (size_t)(comma - line), &from_tok, &from_len);
+    trim_span(comma + 1, lhs_len - (size_t)(comma - line) - 1, &sym_tok, &sym_len);
     trim_span(arrow + 2, rhs_len, &to_tok, &to_len);
 
     if (!is_valid_state_token(from_tok, from_len) || !is_valid_state_token(to_tok, to_len)) {
-        free(buf);
         set_error(err,
                   PARSER_ERR_INVALID_STATE,
                   line_no,
@@ -268,7 +274,6 @@ static bool parse_transition_line(RawSpec *spec,
     }
 
     if (sym_len != 1 || !is_valid_alphabet_symbol(sym_tok[0])) {
-        free(buf);
         set_error(err,
                   PARSER_ERR_INVALID_SYMBOL,
                   line_no,
@@ -277,13 +282,7 @@ static bool parse_transition_line(RawSpec *spec,
         return false;
     }
 
-    if (!append_raw_transition(spec, from_tok, from_len, sym_tok[0], to_tok, to_len, line_no, err)) {
-        free(buf);
-        return false;
-    }
-
-    free(buf);
-    return true;
+    return append_raw_transition(spec, from_tok, from_len, sym_tok[0], to_tok, to_len, line_no, err);
 }
 
 static bool parse_states_section(Dfa *dfa, const char *val, size_t line_no, ParserError *err) {
@@ -483,7 +482,7 @@ static bool parse_accept_section(Dfa *dfa, const char *val, size_t line_no, Pars
 }
 
 static bool build_dfa_from_spec(const RawSpec *spec, Dfa **out_dfa, ParserError *err) {
-    Dfa *dfa;
+    Dfa *dfa = NULL;
     size_t i;
 
     if (!spec->has_states) {
@@ -513,30 +512,19 @@ static bool build_dfa_from_spec(const RawSpec *spec, Dfa **out_dfa, ParserError 
         return false;
     }
 
-    if (!parse_states_section(dfa, spec->states_val, spec->states_line, err)) {
-        dfa_destroy(dfa);
-        return false;
-    }
-
-    if (!parse_alphabet_section(dfa, spec->alphabet_val, spec->alphabet_line, err)) {
-        dfa_destroy(dfa);
-        return false;
+    if (!parse_states_section(dfa, spec->states_val, spec->states_line, err) ||
+        !parse_alphabet_section(dfa, spec->alphabet_val, spec->alphabet_line, err)) {
+        goto fail;
     }
 
     if (!dfa_finalize_table(dfa)) {
-        dfa_destroy(dfa);
         set_error(err, PARSER_ERR_OOM, 0, "out of memory allocating transition table");
-        return false;
+        goto fail;
     }
 
-    if (!parse_initial_section(dfa, spec->initial_val, spec->initial_line, err)) {
-        dfa_destroy(dfa);
-        return false;
-    }
-
-    if (!parse_accept_section(dfa, spec->accept_val, spec->accept_line, err)) {
-        dfa_destroy(dfa);
-        return false;
+    if (!parse_initial_section(dfa, spec->initial_val, spec->initial_line, err) ||
+        !parse_accept_section(dfa, spec->accept_val, spec->accept_line, err)) {
+        goto fail;
     }
 
     for (i = 0; i < spec->num_transitions; ++i) {
@@ -553,8 +541,7 @@ static bool build_dfa_from_spec(const RawSpec *spec, Dfa **out_dfa, ParserError 
                       "transition source state '%.64s' on line %zu is not declared in 'states'",
                       rt->from,
                       rt->line);
-            dfa_destroy(dfa);
-            return false;
+            goto fail;
         }
 
         if (to_idx < 0) {
@@ -564,8 +551,7 @@ static bool build_dfa_from_spec(const RawSpec *spec, Dfa **out_dfa, ParserError 
                       "transition target state '%.64s' on line %zu is not declared in 'states'",
                       rt->to,
                       rt->line);
-            dfa_destroy(dfa);
-            return false;
+            goto fail;
         }
 
         if (sym_idx < 0) {
@@ -575,8 +561,7 @@ static bool build_dfa_from_spec(const RawSpec *spec, Dfa **out_dfa, ParserError 
                       "transition symbol '%c' on line %zu is not in 'alphabet'",
                       rt->symbol,
                       rt->line);
-            dfa_destroy(dfa);
-            return false;
+            goto fail;
         }
 
         rc = dfa_add_transition(dfa, (size_t)from_idx, rt->symbol, (size_t)to_idx);
@@ -588,17 +573,48 @@ static bool build_dfa_from_spec(const RawSpec *spec, Dfa **out_dfa, ParserError 
                       rt->from,
                       rt->symbol,
                       rt->line);
-            dfa_destroy(dfa);
-            return false;
+            goto fail;
         }
         if (rc != 0) {
             set_error(err, PARSER_ERR_SYNTAX, rt->line, "failed to add transition on line %zu", rt->line);
-            dfa_destroy(dfa);
-            return false;
+            goto fail;
         }
     }
 
     *out_dfa = dfa;
+    return true;
+
+fail:
+    dfa_destroy(dfa);
+    return false;
+}
+
+static bool store_section_value(const char *name,
+                                bool *has_flag,
+                                char **val_slot,
+                                size_t *line_slot,
+                                const char *rest,
+                                size_t rest_len,
+                                size_t line_no,
+                                ParserError *err) {
+    if (*has_flag) {
+        set_error(err,
+                  PARSER_ERR_DUPLICATE_SECTION,
+                  line_no,
+                  "duplicate '%s:' section on line %zu",
+                  name,
+                  line_no);
+        return false;
+    }
+
+    *val_slot = dup_range(rest, rest_len);
+    if (*val_slot == NULL) {
+        set_error(err, PARSER_ERR_OOM, line_no, "out of memory reading '%s:'", name);
+        return false;
+    }
+
+    *has_flag = true;
+    *line_slot = line_no;
     return true;
 }
 
@@ -608,7 +624,7 @@ bool dfa_parse_string(const char *source, Dfa **out_dfa, ParserError *err) {
     size_t line_no = 0;
     bool in_transitions = false;
     bool saw_content = false;
-    bool ok;
+    bool ok = false;
 
     if (out_dfa == NULL) {
         return false;
@@ -632,6 +648,7 @@ bool dfa_parse_string(const char *source, Dfa **out_dfa, ParserError *err) {
     while (*cursor != '\0') {
         const char *line_end = strchr(cursor, '\n');
         size_t raw_len = (line_end != NULL) ? (size_t)(line_end - cursor) : strlen(cursor);
+        const char *next_cursor = (line_end != NULL) ? (line_end + 1) : (cursor + raw_len);
         const char *hash;
         size_t clean_len;
         const char *trimmed;
@@ -647,8 +664,7 @@ bool dfa_parse_string(const char *source, Dfa **out_dfa, ParserError *err) {
         hash = memchr(cursor, '#', raw_len);
         clean_len = (hash != NULL) ? (size_t)(hash - cursor) : raw_len;
         trim_span(cursor, clean_len, &trimmed, &trimmed_len);
-
-        cursor = (line_end != NULL) ? (line_end + 1) : (cursor + raw_len + ((cursor[raw_len] == '\r') ? 1U : 0U));
+        cursor = next_cursor;
 
         if (trimmed_len == 0) {
             continue;
@@ -657,83 +673,68 @@ bool dfa_parse_string(const char *source, Dfa **out_dfa, ParserError *err) {
         saw_content = true;
 
         if (match_section_prefix(trimmed, trimmed_len, "states", &rest, &rest_len)) {
-            if (spec.has_states) {
-                set_error(err, PARSER_ERR_DUPLICATE_SECTION, line_no, "duplicate 'states:' section on line %zu", line_no);
-                raw_spec_free(&spec);
-                return false;
-            }
-            spec.has_states = true;
-            spec.states_line = line_no;
-            spec.states_val = dup_range(rest, rest_len);
-            if (spec.states_val == NULL) {
-                set_error(err, PARSER_ERR_OOM, line_no, "out of memory reading 'states:'");
-                raw_spec_free(&spec);
-                return false;
+            if (!store_section_value("states",
+                                     &spec.has_states,
+                                     &spec.states_val,
+                                     &spec.states_line,
+                                     rest,
+                                     rest_len,
+                                     line_no,
+                                     err)) {
+                goto cleanup;
             }
             in_transitions = false;
         } else if (match_section_prefix(trimmed, trimmed_len, "alphabet", &rest, &rest_len)) {
-            if (spec.has_alphabet) {
-                set_error(err, PARSER_ERR_DUPLICATE_SECTION, line_no, "duplicate 'alphabet:' section on line %zu", line_no);
-                raw_spec_free(&spec);
-                return false;
-            }
-            spec.has_alphabet = true;
-            spec.alphabet_line = line_no;
-            spec.alphabet_val = dup_range(rest, rest_len);
-            if (spec.alphabet_val == NULL) {
-                set_error(err, PARSER_ERR_OOM, line_no, "out of memory reading 'alphabet:'");
-                raw_spec_free(&spec);
-                return false;
+            if (!store_section_value("alphabet",
+                                     &spec.has_alphabet,
+                                     &spec.alphabet_val,
+                                     &spec.alphabet_line,
+                                     rest,
+                                     rest_len,
+                                     line_no,
+                                     err)) {
+                goto cleanup;
             }
             in_transitions = false;
         } else if (match_section_prefix(trimmed, trimmed_len, "initial", &rest, &rest_len)) {
-            if (spec.has_initial) {
-                set_error(err, PARSER_ERR_DUPLICATE_SECTION, line_no, "duplicate 'initial:' section on line %zu", line_no);
-                raw_spec_free(&spec);
-                return false;
-            }
-            spec.has_initial = true;
-            spec.initial_line = line_no;
-            spec.initial_val = dup_range(rest, rest_len);
-            if (spec.initial_val == NULL) {
-                set_error(err, PARSER_ERR_OOM, line_no, "out of memory reading 'initial:'");
-                raw_spec_free(&spec);
-                return false;
+            if (!store_section_value("initial",
+                                     &spec.has_initial,
+                                     &spec.initial_val,
+                                     &spec.initial_line,
+                                     rest,
+                                     rest_len,
+                                     line_no,
+                                     err)) {
+                goto cleanup;
             }
             in_transitions = false;
         } else if (match_section_prefix(trimmed, trimmed_len, "accept", &rest, &rest_len)) {
-            if (spec.has_accept) {
-                set_error(err, PARSER_ERR_DUPLICATE_SECTION, line_no, "duplicate 'accept:' section on line %zu", line_no);
-                raw_spec_free(&spec);
-                return false;
-            }
-            spec.has_accept = true;
-            spec.accept_line = line_no;
-            spec.accept_val = dup_range(rest, rest_len);
-            if (spec.accept_val == NULL) {
-                set_error(err, PARSER_ERR_OOM, line_no, "out of memory reading 'accept:'");
-                raw_spec_free(&spec);
-                return false;
+            if (!store_section_value("accept",
+                                     &spec.has_accept,
+                                     &spec.accept_val,
+                                     &spec.accept_line,
+                                     rest,
+                                     rest_len,
+                                     line_no,
+                                     err)) {
+                goto cleanup;
             }
             in_transitions = false;
         } else if (match_section_prefix(trimmed, trimmed_len, "transitions", &rest, &rest_len)) {
             if (spec.has_transitions) {
                 set_error(err, PARSER_ERR_DUPLICATE_SECTION, line_no, "duplicate 'transitions:' section on line %zu", line_no);
-                raw_spec_free(&spec);
-                return false;
+                goto cleanup;
             }
             if (rest_len != 0) {
                 set_error(err, PARSER_ERR_SYNTAX, line_no, "unexpected text after 'transitions:' on line %zu", line_no);
-                raw_spec_free(&spec);
-                return false;
+                goto cleanup;
             }
             spec.has_transitions = true;
             spec.transitions_line = line_no;
             in_transitions = true;
         } else if (in_transitions) {
             if (!parse_transition_line(&spec, trimmed, trimmed_len, line_no, err)) {
-                raw_spec_free(&spec);
-                return false;
+                goto cleanup;
             }
         } else {
             set_error(err,
@@ -741,30 +742,30 @@ bool dfa_parse_string(const char *source, Dfa **out_dfa, ParserError *err) {
                       line_no,
                       "unexpected line or unknown section on line %zu",
                       line_no);
-            raw_spec_free(&spec);
-            return false;
+            goto cleanup;
         }
     }
 
     if (!saw_content) {
         set_error(err, PARSER_ERR_EMPTY_FILE, 0, "DFA specification is empty");
-        raw_spec_free(&spec);
-        return false;
+        goto cleanup;
     }
 
     ok = build_dfa_from_spec(&spec, out_dfa, err);
+
+cleanup:
     raw_spec_free(&spec);
     return ok;
 }
 
 bool dfa_parse_file(const char *path, Dfa **out_dfa, ParserError *err) {
-    FILE *fp;
+    FILE *fp = NULL;
     char *buffer = NULL;
     size_t len = 0;
     size_t cap = 4096;
     char chunk[4096];
     size_t nread;
-    bool ok;
+    bool ok = false;
 
     if (out_dfa == NULL) {
         return false;
@@ -790,36 +791,36 @@ bool dfa_parse_file(const char *path, Dfa **out_dfa, ParserError *err) {
 
     buffer = malloc(cap);
     if (buffer == NULL) {
-        fclose(fp);
         set_error(err, PARSER_ERR_OOM, 0, "out of memory reading file");
-        return false;
+        goto cleanup;
     }
 
+    errno = 0;
     while ((nread = fread(chunk, 1, sizeof(chunk), fp)) > 0) {
         if (memchr(chunk, '\0', nread) != NULL) {
-            free(buffer);
-            fclose(fp);
             set_error(err, PARSER_ERR_SYNTAX, 0, "binary NUL byte found in '%.128s'", path);
-            return false;
+            goto cleanup;
         }
 
-        while (len + nread + 1 > cap) {
-            size_t new_cap = cap * 2;
+        if (nread > SIZE_MAX - 1 - len) {
+            set_error(err, PARSER_ERR_OOM, 0, "file too large to fit in memory");
+            goto cleanup;
+        }
+
+        while (cap - len - 1 < nread) {
+            size_t new_cap;
             char *new_buf;
 
-            if (new_cap < cap) {
-                free(buffer);
-                fclose(fp);
+            if (cap > SIZE_MAX / 2) {
                 set_error(err, PARSER_ERR_OOM, 0, "file too large to fit in memory");
-                return false;
+                goto cleanup;
             }
+            new_cap = cap * 2;
 
             new_buf = realloc(buffer, new_cap);
             if (new_buf == NULL) {
-                free(buffer);
-                fclose(fp);
                 set_error(err, PARSER_ERR_OOM, 0, "out of memory reading file");
-                return false;
+                goto cleanup;
             }
             buffer = new_buf;
             cap = new_cap;
@@ -830,22 +831,23 @@ bool dfa_parse_file(const char *path, Dfa **out_dfa, ParserError *err) {
     }
 
     if (ferror(fp)) {
-        free(buffer);
-        fclose(fp);
-        set_error(err, PARSER_ERR_IO, 0, "read error while reading '%.128s'", path);
-        return false;
+        const char *reason = (errno != 0) ? strerror(errno) : "I/O error";
+        set_error(err, PARSER_ERR_IO, 0, "read error while reading '%.128s': %s", path, reason);
+        goto cleanup;
     }
 
-    fclose(fp);
-
     if (len == 0) {
-        free(buffer);
         set_error(err, PARSER_ERR_EMPTY_FILE, 0, "DFA file '%.128s' is empty", path);
-        return false;
+        goto cleanup;
     }
 
     buffer[len] = '\0';
     ok = dfa_parse_string(buffer, out_dfa, err);
+
+cleanup:
+    if (fp != NULL) {
+        fclose(fp);
+    }
     free(buffer);
     return ok;
 }

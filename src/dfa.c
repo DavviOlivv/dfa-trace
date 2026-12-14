@@ -114,6 +114,8 @@ bool dfa_add_state(Dfa *dfa, const char *name, size_t *out_index) {
         if (new_names == NULL) {
             return false;
         }
+        /* Keep num_states and states_cap unchanged if the second realloc fails;
+         * state_names still holds all existing pointers and is freed in dfa_destroy. */
         dfa->state_names = new_names;
 
         new_accept = realloc(dfa->is_accept, new_cap * sizeof(*new_accept));
@@ -151,7 +153,7 @@ bool dfa_add_symbol(Dfa *dfa, char symbol, size_t *out_index) {
         return false;
     }
 
-    if (dfa->num_symbols >= (size_t)INT_MAX) {
+    if (dfa->num_symbols >= 256) {
         return false;
     }
 
@@ -159,7 +161,10 @@ bool dfa_add_symbol(Dfa *dfa, char symbol, size_t *out_index) {
         size_t new_cap = (dfa->symbols_cap == 0) ? 8 : dfa->symbols_cap * 2;
         char *new_alpha;
 
-        if (new_cap < dfa->symbols_cap) {
+        if (new_cap > 256) {
+            new_cap = 256;
+        }
+        if (new_cap <= dfa->symbols_cap) {
             return false;
         }
 

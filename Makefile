@@ -12,6 +12,7 @@ OBJ_DBG_DIR := $(BUILD_DIR)/obj/debug
 LIB_SRCS := src/dfa.c src/parser.c src/trace.c src/cli.c
 MAIN_SRC := src/main.c
 TEST_SRC := tests/test_runner.c
+HEADERS := include/dfa.h include/parser.h include/trace.h include/cli.h
 
 LIB_OBJS_REL := $(patsubst src/%.c,$(OBJ_REL_DIR)/%.o,$(LIB_SRCS))
 MAIN_OBJ_REL := $(OBJ_REL_DIR)/main.o
@@ -36,21 +37,21 @@ $(TARGET_REL): $(LIB_OBJS_REL) $(MAIN_OBJ_REL)
 
 $(TARGET_DBG): $(LIB_OBJS_DBG) $(MAIN_OBJ_DBG)
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS_DEBUG) $(LDFLAGS_DEBUG) -o $@ $^
+	$(CC) $(LDFLAGS_DEBUG) -o $@ $^
 
 $(TARGET_TEST): $(LIB_OBJS_DBG) $(TEST_OBJ_DBG)
 	@mkdir -p $(BUILD_DIR)
-	$(CC) $(CFLAGS_DEBUG) $(LDFLAGS_DEBUG) -o $@ $^
+	$(CC) $(LDFLAGS_DEBUG) -o $@ $^
 
-$(OBJ_REL_DIR)/%.o: src/%.c
+$(OBJ_REL_DIR)/%.o: src/%.c $(HEADERS)
 	@mkdir -p $(OBJ_REL_DIR)
 	$(CC) $(CFLAGS_RELEASE) -c $< -o $@
 
-$(OBJ_DBG_DIR)/%.o: src/%.c
+$(OBJ_DBG_DIR)/%.o: src/%.c $(HEADERS)
 	@mkdir -p $(OBJ_DBG_DIR)
 	$(CC) $(CFLAGS_DEBUG) -c $< -o $@
 
-$(OBJ_DBG_DIR)/test_runner.o: $(TEST_SRC)
+$(OBJ_DBG_DIR)/test_runner.o: $(TEST_SRC) $(HEADERS)
 	@mkdir -p $(OBJ_DBG_DIR)
 	$(CC) $(CFLAGS_DEBUG) -c $< -o $@
 

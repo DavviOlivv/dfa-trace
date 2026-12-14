@@ -45,8 +45,22 @@ CliParseStatus cli_parse_args(int argc,
         err_buf[0] = '\0';
     }
 
+    if (argc > 1 && argv == NULL) {
+        if (err_buf != NULL && err_buf_size > 0) {
+            snprintf(err_buf, err_buf_size, "invalid argument vector");
+        }
+        return CLI_PARSE_ERROR;
+    }
+
     for (i = 1; i < argc; ++i) {
         const char *arg = argv[i];
+
+        if (arg == NULL) {
+            if (err_buf != NULL && err_buf_size > 0) {
+                snprintf(err_buf, err_buf_size, "null argument at index %d", i);
+            }
+            return CLI_PARSE_ERROR;
+        }
 
         if (!end_of_flags && strcmp(arg, "--") == 0) {
             end_of_flags = true;
